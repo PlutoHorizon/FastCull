@@ -336,6 +336,7 @@ impl App {
             ctx.clone(),
         );
         let pool = Pool::new(paths.clone(), ctx.clone(), session.clone());
+        // TEMP-EMPTY-STATE-PROBE
         log::info!(
             "startup worker-pool elapsed_ms={:.1}",
             app_started.elapsed().as_secs_f64() * 1000.
@@ -1255,15 +1256,15 @@ impl App {
                 let i = self.compare.as_ref().unwrap().indices[side];
                 let active = self.compare.as_ref().unwrap().active == side;
                 ui.horizontal(|ui| {
+                    // The side that is being judged is the one that is lit.
+                    let label = if side == 0 { "A · 参考" } else { "B · 候选" };
+                    let button = if active {
+                        theme::secondary_selected(label)
+                    } else {
+                        theme::secondary(label)
+                    };
                     if ui
-                        .selectable_label(
-                            active,
-                            if side == 0 {
-                                "A · 参考"
-                            } else {
-                                "B · 候选"
-                            },
-                        )
+                        .add(button)
                         .on_hover_text("点击图片切换适配 / 100%；滚轮缩放，拖动平移")
                         .clicked()
                     {
@@ -1283,17 +1284,18 @@ impl App {
                     for (label, zoom) in [("适配", 0.), ("100%", 1.)] {
                         let selected =
                             (self.compare.as_ref().unwrap().views[side].zoom - zoom).abs() < 0.0001;
-                        if ui
-                            .add(egui::Button::new(label).small().selected(selected))
-                            .clicked()
-                        {
+                        if ui.add(theme::toggle(label, selected)).clicked() {
                             self.activate_compare(side);
                             self.zoom_compare(side, zoom);
                         }
                     }
                     let zoom = self.compare.as_ref().unwrap().views[side].zoom;
                     if zoom > 0. && (zoom - 1.).abs() > 0.0001 {
-                        ui.label(format!("{:.0}%", zoom * 100.));
+                        ui.label(
+                            egui::RichText::new(format!("{:.0}%", zoom * 100.))
+                                .size(theme::FS_SMALL)
+                                .color(theme::text_muted()),
+                        );
                     }
                 });
                 let (area, response) =
@@ -1301,11 +1303,20 @@ impl App {
                 // The photo keeps a margin inside the pane. Everything that
                 // reads the pane size - the fit zoom and the pan limits - uses
                 // the same area, so the linked zoom and pan stay in step.
-                let photo_area = area.shrink(theme::SP_M);
+                let photo_area = area.shrink(theme::SP_L);
                 self.compare_sizes[side] = photo_area.size();
                 self.fit_edge = preview_edge(area.size(), ctx.pixels_per_point());
                 let painter = ui.painter_at(area);
-                painter.rect_filled(area, 0., theme::canvas());
+                // The pane stands on the same table as the loupe, and the two
+                // panes are divided by a hairline.
+                paint_canvas(&painter, area);
+                if side == 1 {
+                    painter.vline(
+                        area.left() - 0.5,
+                        area.y_range(),
+                        Stroke::new(1., theme::line()),
+                    );
+                }
                 self.request(i, Level::Fit(self.fit_edge));
                 let mut view = self.compare.as_ref().unwrap().views[side];
                 if view.zoom > 0. {
@@ -1736,7 +1747,12 @@ impl App {
         }
         buttons
     }
-    fn cell(&mut self, ui: &mut egui::Ui, i: usize, size: Vec2, film: bool) {
+    /// A cell of the grid or of the filmstrip.
+    ///
+    /// `canvas` is the surface the cell stands on: the corners of a photo
+    /// are painted over with the colour behind it, and that colour differs
+    /// between the tray and the canvas.
+    fn cell(&mut self, ui: &mut egui::Ui, i: usize, size: Vec2, film: bool, canvas: Rect) {
         self.request(i, Level::Thumb);
         // The 200 px preview can take 20–30 ms per cell on Canon/Nikon/JPEG
         // sources. Show the camera JPEG (sub-millisecond) first and let the
@@ -1748,36 +1764,25 @@ impl App {
         let painter = ui.painter_at(rect);
         let current = i == self.current;
         let picked = self.folder_editor.photos.contains(&i);
-        // The mat behind the photo. A grid cell needs one to carry the file
-        // name; in the filmstrip the photo stands on its own, the way it does
-        // on the canvas.
-        let mat = if !film {
-            // A grid cell needs a panel for the file name.
-            if current {
-                theme::accent_soft()
-            } else {
-                theme::surface_2()
-            }
-        } else if picked {
-            theme::surface_2()
+        // A cell carries the photo and, in the grid, its name. There is no
+        // panel behind them: a field of grey boxes around every picture made
+        // the grid read as a table of swatches instead of a contact sheet.
+        let image_rect = if film {
+            // In the tray the photo fills its cell; the marks sit on the
+            // picture itself, the way they sit on the canvas.
+            Rect::from_min_max(rect.min + Vec2::splat(5.), rect.max - Vec2::splat(5.))
         } else {
-            // In the filmstrip the photo stands on the panel itself, the way
-            // it does on the canvas.
-            Color32::TRANSPARENT
+            Rect::from_min_max(
+                rect.min + Vec2::splat(4.),
+                Pos2::new(rect.max.x - 4., rect.max.y - 22.),
+            )
         };
-        if mat != Color32::TRANSPARENT {
-            painter.rect_filled(rect, theme::radius(theme::RADIUS_PHOTO), mat);
-        }
-        let image_rect = Rect::from_min_max(
-            rect.min + Vec2::splat(5.),
-            Pos2::new(rect.max.x - 5., rect.max.y - if film { 18. } else { 48. }),
-        );
         // What sits behind the photo decides the colour of the rounded
         // corners that are painted over the image.
-        let behind = if mat == Color32::TRANSPARENT {
-            theme::surface()
+        let behind = if film {
+            theme::raised()
         } else {
-            mat
+            canvas_color_at(canvas, image_rect.center().y)
         };
         // The thumbnail is the same material as the photo on the canvas: a
         // rounded rectangle with a hairline and a soft shadow under it. The
@@ -1831,6 +1836,15 @@ impl App {
             theme::RADIUS_PHOTO,
             &|_corner, _ex, _ey| Some(behind),
         );
+        if picked && !current {
+            // A photo that is marked for the next move carries a small dot,
+            // so a selection is visible in the sheet.
+            painter.circle_filled(
+                painted.right_top() + Vec2::new(-9., 9.),
+                3.5,
+                theme::accent(),
+            );
+        }
         if current {
             painter.rect_stroke(
                 painted.shrink(1.),
@@ -1849,44 +1863,69 @@ impl App {
             );
         }
         if self.photos[i].values.flag.as_deref() == Some("reject") {
+            // The cross is drawn across the picture, not across the empty
+            // space around it.
             painter.line_segment(
-                [image_rect.left_top(), image_rect.right_bottom()],
+                [painted.left_top(), painted.right_bottom()],
                 Stroke::new(2., theme::danger()),
             );
             painter.line_segment(
-                [image_rect.right_top(), image_rect.left_bottom()],
+                [painted.right_top(), painted.left_bottom()],
                 Stroke::new(2., theme::danger()),
             );
         }
         let photo = &self.photos[i];
         let flag = match photo.values.flag.as_deref() {
-            Some("pick") => "P ",
-            Some("reject") => "X ",
+            Some("pick") => "P",
+            Some("reject") => "X",
             _ => "",
         };
         let flag_color = match flag {
-            "P " => theme::success(),
-            "X " => theme::danger(),
+            "P" => theme::success(),
+            "X" => theme::danger(),
             _ => theme::text_secondary(),
         };
         let stars = photo.values.rating.unwrap_or(0) as usize;
-        let baseline = Pos2::new(rect.min.x + 5., rect.max.y - if film { 14. } else { 39. });
-        painter.text(
-            baseline,
-            egui::Align2::LEFT_TOP,
-            flag,
-            theme::font(theme::FS_CAPTION),
-            flag_color,
-        );
-        // The stars follow the flag as a row of marks, not as text.
-        for n in 0..stars {
-            draw_star(
-                &painter,
-                baseline + Vec2::new(12. + n as f32 * 8., 7.),
-                3.5,
-                true,
-                theme::star(),
+        // The marks sit on the picture, over a scrim: on a bright frame a
+        // gold star is no star at all.
+        let mut x = painted.left() + 8.;
+        let bottom = painted.bottom() - 7.;
+        if !flag.is_empty() {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(x - 3., bottom - 12.),
+                    Vec2::new(12., 15.),
+                ),
+                3.,
+                Color32::from_black_alpha(150),
             );
+            painter.text(
+                Pos2::new(x, bottom - 11.),
+                egui::Align2::LEFT_TOP,
+                flag,
+                theme::font(theme::FS_CAPTION),
+                flag_color,
+            );
+            x += 13.;
+        }
+        if stars > 0 {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(x - 3., bottom - 13.),
+                    Vec2::new(stars as f32 * 11. + 2., 16.),
+                ),
+                3.,
+                Color32::from_black_alpha(150),
+            );
+            for n in 0..stars {
+                draw_star(
+                    &painter,
+                    Pos2::new(x + 4. + n as f32 * 11., bottom - 5.),
+                    4.5,
+                    true,
+                    theme::star(),
+                );
+            }
         }
         if let Some((_, color)) = COLORS.iter().find(|(l, _)| {
             photo
@@ -1895,22 +1934,37 @@ impl App {
                 .as_deref()
                 .is_some_and(|v| v.eq_ignore_ascii_case(l))
         }) {
-            painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(rect.max.x - 10., rect.max.y - 13.),
-                    Vec2::splat(6.),
-                ),
+            // The colour label belongs to the picture, in its corner.
+            let swatch = Rect::from_min_size(
+                painted.right_bottom() - Vec2::new(13., 13.),
+                Vec2::splat(8.),
+            );
+            painter.rect_filled(swatch, theme::radius(theme::RADIUS_SM), *color);
+            painter.rect_stroke(
+                swatch,
                 theme::radius(theme::RADIUS_SM),
-                *color,
+                Stroke::new(1., Color32::from_black_alpha(90)),
+                egui::StrokeKind::Inside,
             );
         }
         if !film {
+            // The name sits under its picture, and the current one is named
+            // in the accent so the eye finds it in a sheet of dozens.
             let name = self.paths[i]
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy();
+            // Long names are trimmed rather than allowed to run under the
+            // next picture.
+            let name = fit_to_width(
+                &painter,
+                &name,
+                &theme::font(theme::FS_SMALL),
+                theme::text_secondary(),
+                rect.width() - 8.,
+            );
             painter.text(
-                Pos2::new(rect.min.x + 5., rect.max.y - 20.),
+                Pos2::new(rect.left() + 4., rect.max.y - 18.),
                 egui::Align2::LEFT_TOP,
                 name,
                 theme::font(theme::FS_SMALL),
@@ -2032,32 +2086,64 @@ impl App {
         let height = ui.available_height().clamp(64., 248.);
         let width = (height * 1.15)
             .max(76.)
-            .min((ui.available_width() - 64.).max(40.));
+            .min((ui.available_width() - 200.).max(40.));
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            if ui
-                .add_sized([24., height], egui::Button::new("◀").frame(false))
-                .clicked()
-            {
-                self.next(-4);
-            }
-            let count = ((ui.available_width() - 28.) / (width + 4.))
-                .floor()
-                .max(1.) as usize;
+            ui.spacing_mut().item_spacing.x = 8.;
+            // The tray names itself and says where this photo sits in the set.
             let position = self
                 .visible
                 .iter()
                 .position(|i| *i == self.current)
                 .unwrap_or(0);
+            let (label, _) = ui.allocate_exact_size(Vec2::new(66., height), egui::Sense::hover());
+            {
+                let painter = ui.painter();
+                painter.text(
+                    label.left_top() + Vec2::new(0., 4.),
+                    egui::Align2::LEFT_TOP,
+                    "胶片",
+                    theme::font(theme::FS_SECTION),
+                    theme::text_muted(),
+                );
+                let shown = if self.visible.is_empty() {
+                    0
+                } else {
+                    position + 1
+                };
+                painter.text(
+                    label.left_top() + Vec2::new(0., 26.),
+                    egui::Align2::LEFT_TOP,
+                    format!("{shown} / {}", self.visible.len()),
+                    theme::font(theme::FS_LABEL),
+                    theme::text(),
+                );
+            }
+            // The strip of thumbnails is centred in what is left of the tray:
+            // a strip that starts at the edge reads as a list that runs out.
+            let room = ui.available_width();
+            let count = ((room / (width + 6.)).floor() as usize)
+                .min(self.visible.len())
+                .max(1);
+            let total = count as f32 * (width + 6.) - 6.;
+            let group = total + 26. * 2. + 16.;
+            ui.add_space(((room - group) * 0.5).max(0.));
+            if ui
+                .add_sized([26., 26.], theme::secondary("◀"))
+                .on_hover_text("向前 4 张")
+                .clicked()
+            {
+                self.next(-4);
+            }
             let start = position
                 .saturating_sub(count / 2)
                 .min(self.visible.len().saturating_sub(count));
             for position in start..(start + count).min(self.visible.len()) {
                 let i = self.visible[position];
-                self.cell(ui, i, Vec2::new(width, height), true);
+                self.cell(ui, i, Vec2::new(width, height), true, Rect::ZERO);
             }
             if ui
-                .add_sized([24., height], egui::Button::new("▶").frame(false))
+                .add_sized([26., 26.], theme::secondary("▶"))
+                .on_hover_text("向后 4 张")
                 .clicked()
             {
                 self.next(4);
@@ -2261,6 +2347,7 @@ impl App {
         // The canvas is the darkest surface in the window, and it carries a
         // slow gradient so the picture has something to stand on.
         paint_canvas(ui.painter(), ui.max_rect());
+        paint_vignette(ui.painter(), ui.max_rect());
         if self.compare.is_some() && !self.visible.is_empty() && !self.grid {
             self.compare_canvas(ui, ctx);
             return;
@@ -2309,39 +2396,53 @@ impl App {
             return;
         }
         if self.grid {
+            // The grid is a contact sheet: the photos are the content and the
+            // names sit under them. It keeps a margin from the panels around
+            // it, the way the loupe keeps its table.
+            let canvas = ui.max_rect();
+            let area = Rect::from_min_max(
+                canvas.left_top() + Vec2::splat(18.),
+                canvas.right_bottom() - Vec2::splat(18.),
+            );
             // The column count follows the available width: a fixed six turned
             // the cells into narrow strips in a small window, so the
             // thumbnails shrank to colour blocks and the labels were cut.
-            let available = ui.available_width();
-            let cols = ((available / 140.).floor() as usize).clamp(1, 6);
-            let width = (available / cols as f32 - 4.).max(32.);
-            let height = (width * 1.37).clamp(150., 220.);
-            let row_height = height + 4.;
-            let mut area = egui::ScrollArea::vertical().id_salt("grid");
-            if self.grid_scroll {
-                let position = self
-                    .visible
-                    .iter()
-                    .position(|i| *i == self.current)
-                    .unwrap_or(0);
-                area = area.vertical_scroll_offset((position / cols) as f32 * row_height);
-                self.grid_scroll = false;
-            }
-            area.show_rows(
-                ui,
-                row_height,
-                self.visible.len().div_ceil(cols),
-                |ui, rows| {
-                    for row in rows {
-                        ui.horizontal(|ui| {
-                            for position in row * cols..((row + 1) * cols).min(self.visible.len()) {
-                                let i = self.visible[position];
-                                self.cell(ui, i, Vec2::new(width, height), false);
-                            }
-                        });
-                    }
-                },
-            );
+            let available = area.width();
+            let cols = ((available / 190.).floor() as usize).clamp(1, 6);
+            let width = (available / cols as f32 - 14.).max(32.);
+            let height = (width * 1.3).clamp(140., 250.);
+            let row_height = height + 12.;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                let mut scroll = egui::ScrollArea::vertical().id_salt("grid");
+                if self.grid_scroll {
+                    let position = self
+                        .visible
+                        .iter()
+                        .position(|i| *i == self.current)
+                        .unwrap_or(0);
+                    scroll =
+                        scroll.vertical_scroll_offset((position / cols) as f32 * row_height);
+                    self.grid_scroll = false;
+                }
+                scroll.show_rows(
+                    ui,
+                    row_height,
+                    self.visible.len().div_ceil(cols),
+                    |ui, rows| {
+                        for row in rows {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 14.;
+                                for position in
+                                    row * cols..((row + 1) * cols).min(self.visible.len())
+                                {
+                                    let i = self.visible[position];
+                                    self.cell(ui, i, Vec2::new(width, height), false, canvas);
+                                }
+                            });
+                        }
+                    },
+                );
+            });
             return;
         }
         let (rect, response) =
@@ -2710,14 +2811,15 @@ impl App {
         }
         if s.waiting
             || s.last.elapsed().as_millis() < 500
-            || !(if self.zoom {
-                self.full.items.contains_key(&self.current)
-            } else {
-                self.fit.items.contains_key(&self.current)
-                    || self.full.items.contains_key(&self.current)
-            })
-            || !(self.photos[self.current].loaded
-                || self.photos[self.current].metadata_error.is_some())
+            || (!self.visible.is_empty()
+                && (!(if self.zoom {
+                    self.full.items.contains_key(&self.current)
+                } else {
+                    self.fit.items.contains_key(&self.current)
+                        || self.full.items.contains_key(&self.current)
+                })
+                || !(self.photos[self.current].loaded
+                    || self.photos[self.current].metadata_error.is_some())))
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
@@ -3188,12 +3290,12 @@ fn colour_chip(ui: &mut egui::Ui, enabled: bool, color: Color32, selected: bool)
         .fill(if selected {
             color
         } else {
-            color.gamma_multiply(0.16)
+            color.gamma_multiply(0.5)
         })
         .stroke(if selected {
             Stroke::NONE
         } else {
-            Stroke::new(1., color.gamma_multiply(0.72))
+            Stroke::new(1., color.gamma_multiply(0.8))
         })
         .min_size(Vec2::splat(20.))
         .corner_radius(theme::radius(theme::RADIUS_SM));
@@ -3823,6 +3925,9 @@ impl eframe::App for App {
                                 .map_or(0, |i| i + 1);
                             let visible = self.visible.len();
                             let total = self.paths.len();
+                            // An empty set has no position in it: the count of
+                            // the whole batch says where the photo would be.
+                            let shown = if visible == 0 { total } else { visible };
                             ui.label(
                                 egui::RichText::new(format!("{index}"))
                                     .size(theme::FS_LABEL)
@@ -3830,7 +3935,7 @@ impl eframe::App for App {
                                     .color(theme::accent()),
                             );
                             ui.label(
-                                egui::RichText::new(format!("/ {visible}"))
+                                egui::RichText::new(format!("/ {shown}"))
                                     .size(theme::FS_SMALL)
                                     .color(theme::text_muted()),
                             );
@@ -3861,9 +3966,37 @@ impl eframe::App for App {
                             theme::text(),
                             rect.width(),
                         );
-                        let galley =
-                            ui.painter()
-                                .layout_no_wrap(name, theme::font(theme::FS_HERO), theme::text());
+                        // The name and its extension are set in two tones: the
+                        // extension is bookkeeping, the name is the subject.
+                        let (stem, extension) = match name.rsplit_once('.') {
+                            Some((stem, extension)) if !stem.is_empty() => {
+                                (stem.to_owned(), format!(".{extension}"))
+                            }
+                            _ => (name.clone(), String::new()),
+                        };
+                        let mut job = egui::text::LayoutJob::default();
+                        egui::RichText::new(stem)
+                            .size(theme::FS_HERO)
+                            .strong()
+                            .color(theme::text())
+                            .append_to(
+                                &mut job,
+                                ui.style(),
+                                egui::FontSelection::Default,
+                                egui::Align::Center,
+                            );
+                        if !extension.is_empty() {
+                            egui::RichText::new(extension)
+                                .size(theme::FS_HERO)
+                                .color(theme::text_muted())
+                                .append_to(
+                                    &mut job,
+                                    ui.style(),
+                                    egui::FontSelection::Default,
+                                    egui::Align::Center,
+                                );
+                        }
+                        let galley = ui.painter().layout_job(job);
                         let size = galley.size();
                         ui.painter().galley(
                             rect.center() - size / 2. - Vec2::new(0., size.y * 0.06),
@@ -4348,6 +4481,44 @@ fn paint_canvas(painter: &egui::Painter, rect: Rect) {
             theme::canvas_top().lerp_to_gamma(theme::canvas_bottom(), t),
         );
     }
+}
+
+/// The falloff of light around the photo.
+///
+/// The canvas is the table the picture stands on. A vignette darkens its
+/// corners, so the eye goes to the photo and not to the window around it.
+/// The falloff is drawn as a mesh of quads whose corners fade out from the
+/// centre: a flat gradient would only darken one direction.
+fn paint_vignette(painter: &egui::Painter, rect: Rect) {
+    const STEPS: usize = 16;
+    let half = rect.size() * 0.5;
+    if half.x < 1. || half.y < 1. {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    for row in 0..=STEPS {
+        for col in 0..=STEPS {
+            let x = rect.left() + rect.width() * (col as f32 / STEPS as f32);
+            let y = rect.top() + rect.height() * (row as f32 / STEPS as f32);
+            let dx = (x - rect.center().x) / half.x;
+            let dy = (y - rect.center().y) / half.y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            // The middle stays untouched; the corners gather the most shade.
+            let falloff = ((distance - 0.45) / 0.55).clamp(0., 1.);
+            let alpha = (falloff * falloff * 96.) as u8;
+            mesh.colored_vertex(Pos2::new(x, y), Color32::from_black_alpha(alpha));
+        }
+    }
+    for row in 0..STEPS {
+        for col in 0..STEPS {
+            let a = (row * (STEPS + 1) + col) as u32;
+            let b = a + 1;
+            let c = a + (STEPS + 1) as u32;
+            let d = c + 1;
+            mesh.indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Round the photo's corners and give it a hairline border.
@@ -5206,7 +5377,9 @@ mod tests {
                         app.photos[0].full_size = full_size;
                         let output = ctx.run(egui::RawInput::default(), |ctx| {
                             egui::CentralPanel::default()
-                                .show(ctx, |ui| app.cell(ui, 0, Vec2::new(200., 180.), film));
+                                .show(ctx, |ui| {
+                                    app.cell(ui, 0, Vec2::new(200., 180.), film, Rect::ZERO)
+                                });
                         });
                         let mesh = output
                             .shapes
@@ -6907,5 +7080,40 @@ mod tests {
         assert_eq!(photo.values.crop, Some(crop));
         assert_eq!(photo.values.orientation, Some(6));
         assert_eq!(photo.values.rating, Some(4));
+    }
+
+    /// The text a shape carries, whatever way it was painted.
+    fn shape_text(shape: &egui::Shape) -> Option<String> {
+        match shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.to_string()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_empty_filter_offers_the_way_out_instead_of_an_empty_window() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, vec![PathBuf::from("a.ARW")]);
+        app.filters.query = "no-such-photo".into();
+        app.refilter();
+        assert!(app.visible.is_empty());
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.central(ui, ctx));
+        });
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| shape_text(&clipped.shape))
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("没有符合当前条件的照片")),
+            "{texts:?}"
+        );
+        // The way out is on the card, not only in the panel behind it.
+        assert!(
+            texts.iter().any(|t| t.contains("清除筛选条件")),
+            "{texts:?}"
+        );
     }
 }

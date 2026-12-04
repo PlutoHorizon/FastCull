@@ -14,3 +14,10 @@
 适用条件：FastCull 的降噪落点——应挂在 `src/local_raw.rs` 的线性场景（`native_raw::develop_linear` 输出 float32 线性相机 RGB）之后或导出路径，预览网格只做低成本近似。
 证据：2026-11-22，https://blog.adobe.com/en/publish/2023/04/18/denoise-demystified 、https://forum.dxo.com/t/using-dxopureraw-from-another-software-other-than-adobe-on1/52448 、本仓库 `src/local_raw.rs`、`docs/COLOR-PIPELINE.md`。
 更新人和时间：ZCode，2026-11-22。
+
+## 2026-11-22 修订：DeepPRIME 可以在本机无界面调用
+
+事实：上一条"无法集成"指的是不能嵌入产品、不能逆向引擎；**本机自行调用 DeepPRIME 是可行的**：唯一可用契约是 `PureRAWv6 --as-photoshop-plugin --ps-auto-process --ps-version=2500 --bitDepth=16 --raw=<输入> --outputImageFile=<缓冲> --inputDictFile=<设置 JSON>`，输出是无头的线性 16 位 RGB 缓冲（长度正好 宽×高×3×2），不是 DNG/JPEG。`--preset-name` + `--batch-file`（Finder 右键那套）在 macOS 独立版启动即以 `option not defined: "preferencesFile"` 中止。
+适用条件：判断"能不能在 FastCull 里做 DXO 降噪"；能做，但只能在用户自装自授权的前提下走外部步骤，且要自己把缓冲包成 TIFF/DNG 并先确定色彩空间。
+证据：2026-11-22，本机实跑 Sony ILCE-7CM2 32.7MP，DeepPRIME 3 约 4.4–5.1 秒、XD3 约 17.1–17.5 秒；脚本 `scripts/pureraw_batch.py`、说明 `docs/PURERAW-BRIDGE.md`，分支 `feature/pureraw-batch`（基于 upstream/main）。
+更新人和时间：ZCode，2026-11-22。

@@ -99,33 +99,35 @@ impl Tokens {
         let p = crate::appearance::Palette::for_theme(theme);
         match theme {
             egui::Theme::Light => Tokens {
-                base: Color32::from_rgb(219, 222, 227),
-                canvas: Color32::from_rgb(236, 238, 242),
-                canvas_top: Color32::from_rgb(243, 245, 248),
-                canvas_bottom: Color32::from_rgb(228, 231, 236),
-                band: p.rail,
-                raised: p.panel,
-                surface: p.panel,
-                surface_hi: Color32::from_rgb(252, 252, 253),
-                surface_2: Color32::from_rgb(255, 255, 255),
-                surface_3: p.hover,
-                line: p.border,
-                line_2: Color32::from_rgb(203, 209, 217),
-                card_shadow: Color32::from_black_alpha(46),
-                photo_rim: Color32::from_rgba_unmultiplied_const(0, 0, 0, 22),
-                photo_glow: Color32::from_rgba_unmultiplied_const(0, 0, 0, 10),
-                text: p.text,
-                text_secondary: Color32::from_rgb(92, 102, 116),
-                text_muted: Color32::from_rgb(132, 140, 152),
+                // The canvas is a grey table, not a white wall: a photo on a
+                // white wall has nothing to stand against.
+                base: Color32::from_rgb(226, 229, 234),
+                canvas: Color32::from_rgb(214, 218, 225),
+                canvas_top: Color32::from_rgb(226, 230, 236),
+                canvas_bottom: Color32::from_rgb(203, 208, 216),
+                band: Color32::from_rgb(240, 242, 245),
+                raised: Color32::from_rgb(255, 255, 255),
+                surface: Color32::from_rgb(255, 255, 255),
+                surface_hi: Color32::from_rgb(255, 255, 255),
+                surface_2: Color32::from_rgb(246, 248, 250),
+                surface_3: Color32::from_rgb(237, 240, 245),
+                line: Color32::from_rgb(226, 230, 236),
+                line_2: Color32::from_rgb(205, 211, 220),
+                card_shadow: Color32::from_black_alpha(38),
+                photo_rim: Color32::from_rgba_unmultiplied_const(0, 0, 0, 16),
+                photo_glow: Color32::from_rgba_unmultiplied_const(0, 0, 0, 20),
+                text: Color32::from_rgb(28, 35, 48),
+                text_secondary: Color32::from_rgb(71, 80, 94),
+                text_muted: Color32::from_rgb(95, 104, 117),
                 accent: p.accent,
-                accent_soft: p.selected,
-                success: Color32::from_rgb(45, 133, 80),
-                warning: Color32::from_rgb(170, 118, 24),
-                star: Color32::from_rgb(197, 143, 24),
+                accent_soft: Color32::from_rgb(226, 236, 253),
+                success: Color32::from_rgb(22, 113, 60),
+                warning: Color32::from_rgb(150, 98, 12),
+                star: Color32::from_rgb(168, 122, 12),
                 danger: p.danger,
-                shadow: Color32::from_black_alpha(38),
-                shadow_ambient: Color32::from_black_alpha(44),
-                shadow_contact: Color32::from_black_alpha(62),
+                shadow: Color32::from_black_alpha(52),
+                shadow_ambient: Color32::from_black_alpha(62),
+                shadow_contact: Color32::from_black_alpha(104),
             },
             egui::Theme::Dark => Tokens {
                 base: Color32::from_rgb(7, 8, 10),
@@ -384,8 +386,18 @@ pub fn heading(text: impl Into<String>) -> egui::RichText {
 /// field is drawn here instead, so it belongs to the same family as every
 /// other control.
 pub fn input(ui: &mut egui::Ui, text: &mut String, hint: &str, id: egui::Id) -> egui::Response {
+    input_sized(ui, text, hint, id, ui.available_width())
+}
+
+/// A framed single-line input of a given width.
+pub fn input_sized(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    id: egui::Id,
+    width: f32,
+) -> egui::Response {
     let height = ui.spacing().interact_size.y.max(28.);
-    let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, radius(RADIUS_SM), current().surface_2);

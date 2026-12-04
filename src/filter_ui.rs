@@ -1,7 +1,7 @@
-use eframe::egui;
+use eframe::egui::{self, Pos2, Rect, Vec2};
 use fastcull::filtering::{Bounds, Comparison, Field, Filters, Row, time_key};
 use fastcull::theme;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 type CompiledRanges = (Option<u64>, Option<u64>, BTreeMap<Field, Bounds>);
 
 #[derive(Default)]
@@ -13,6 +13,11 @@ pub struct Editor {
     ranges: BTreeMap<Field, (String, String)>,
     error: Option<String>,
     counts: BTreeMap<Field, BTreeMap<Option<String>, usize>>,
+    /// The facets that are open. The three that are read and written all the
+    /// time start open; the rest stay closed until they are asked for.
+    expanded: BTreeSet<Field>,
+    /// Whether the date range is open.
+    date_open: bool,
 }
 fn id(name: &str) -> egui::Id {
     egui::Id::new(("fastcull-filter-input", name))
@@ -25,6 +30,13 @@ impl Editor {
     pub fn opened() -> Self {
         Self {
             open: true,
+            expanded: [
+                Field::Rating,
+                Field::Flag,
+                Field::Label,
+            ]
+            .into_iter()
+            .collect(),
             ..Default::default()
         }
     }
@@ -48,8 +60,10 @@ impl Editor {
     }
     pub fn clear(&mut self, filters: &mut Filters) {
         let open = self.open;
+        let expanded = std::mem::take(&mut self.expanded);
         *self = Self {
             open,
+            expanded,
             ..Default::default()
         };
         *filters = Filters::default();
@@ -119,6 +133,10 @@ impl Editor {
             return false;
         }
         ui.horizontal_wrapped(|ui| {
+            // The chips are a list of values, not buttons in a toolbar: they
+            // are tighter and quieter than the controls around them.
+            let padding = ui.spacing_mut().button_padding;
+            ui.spacing_mut().button_padding = Vec2::new(7., 3.);
             for (key, count) in &entries {
                 let selected = filters
                     .selected
@@ -129,7 +147,12 @@ impl Editor {
                 let label = chip_label(field, key.as_deref());
                 let mut job = egui::text::LayoutJob::default();
                 egui::RichText::new(label.clone())
-                    .color(theme::text())
+                    .size(theme::FS_SMALL)
+                    .color(if selected {
+                        theme::accent()
+                    } else {
+                        theme::text_secondary()
+                    })
                     .append_to(
                         &mut job,
                         ui.style(),
@@ -139,7 +162,11 @@ impl Editor {
                 if *count > 0 {
                     egui::RichText::new(format!(" {count}"))
                         .size(theme::FS_CAPTION)
-                        .color(theme::text_muted())
+                        .color(if selected {
+                            theme::accent().gamma_multiply(0.8)
+                        } else {
+                            theme::text_muted()
+                        })
                         .append_to(
                             &mut job,
                             ui.style(),
@@ -172,64 +199,62 @@ impl Editor {
                     changed = true;
                 }
             }
+            ui.spacing_mut().button_padding = padding;
         });
         changed
     }
     pub fn show(&mut self, ui: &mut egui::Ui, filters: &mut Filters, rows: &[Row<'_>]) -> bool {
         let mut changed = false;
+        // The panel names itself and says how much of the set it looks at.
         // The reset action lives in the status bar at the foot of the panel,
-        // next to the numbers it would undo. The header only names the panel.
-        ui.label(
-            egui::RichText::new("照片筛选")
-                .size(theme::FS_TITLE)
-                .strong(),
-        )
-        .on_hover_text("同一组多选：或；不同组之间：且");
+        // next to the numbers it would undo.
+        ui.label(theme::heading("照片筛选"))
+            .on_hover_text("同一组多选：或；不同组之间：且");
         let indexed = rows.iter().filter(|row| row.indexed).count();
-        if indexed < rows.len() {
-            ui.weak(format!("读取拍摄信息 {indexed}/{}", rows.len()));
-        }
-        ui.separator();
-        if ui
-            .add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text(theme::placeholder("搜索文件名…"))
-                    .id(id("query"))
-                    .desired_width(f32::INFINITY),
-            )
-            .changed()
-        {
+        let note = if indexed < rows.len() {
+            format!("{indexed} / {} 张已读取拍摄信息", rows.len())
+        } else {
+            format!("{} 张照片", rows.len())
+        };
+        ui.label(
+            egui::RichText::new(note)
+                .size(theme::FS_CAPTION)
+                .color(theme::text_muted()),
+        );
+        ui.add_space(10.);
+        // The search field is drawn by the theme: egui paints its own text
+        // edit in the colour of the window behind the panels, which left a
+        // hole in the middle of the panel.
+        if theme::input(ui, &mut self.query, "搜索文件名…", id("query")).changed() {
             filters.query = self.query.clone();
             changed = true;
         }
-        ui.collapsing("拍摄时间范围", |ui| {
-            ui.label("YYYY-MM-DD，可附 HH:mm:ss");
-            let edited = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.from)
-                        .id(id("from"))
-                        .hint_text(theme::placeholder("开始日期")),
-                )
-                .changed()
-                | ui.add(
-                    egui::TextEdit::singleline(&mut self.to)
-                        .id(id("to"))
-                        .hint_text(theme::placeholder("结束日期（含当天）")),
-                )
-                .changed();
-            if edited {
-                match self.compile_ranges() {
-                    Ok((from, to, ranges)) => {
-                        filters.date_from = from;
-                        filters.date_to = to;
-                        filters.ranges = ranges;
-                        self.error = None;
-                        changed = true;
+        ui.add_space(14.);
+        // The date range is a section like the facets are.
+        self.date_open = section_header(ui, "拍摄时间范围", self.date_open, None);
+        if self.date_open {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body(ui)), |ui| {
+                ui.label(
+                    egui::RichText::new("YYYY-MM-DD，可附 HH:mm:ss")
+                        .size(theme::FS_CAPTION)
+                        .color(theme::text_muted()),
+                );
+                let edited = theme::input(ui, &mut self.from, "开始日期", id("from")).changed()
+                    | theme::input(ui, &mut self.to, "结束日期（含当天）", id("to")).changed();
+                if edited {
+                    match self.compile_ranges() {
+                        Ok((from, to, ranges)) => {
+                            filters.date_from = from;
+                            filters.date_to = to;
+                            filters.ranges = ranges;
+                            self.error = None;
+                            changed = true;
+                        }
+                        Err(error) => self.error = Some(error),
                     }
-                    Err(error) => self.error = Some(error),
                 }
-            }
-        });
+            });
+        }
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(), error);
             ui.label("输入无效时保留上一次有效条件");
@@ -244,173 +269,156 @@ impl Editor {
             })
             .collect();
         for field in Field::ALL {
-            ui.add_space(3.);
+            ui.add_space(8.);
             // An active facet says what it filters on, so a collapsed sidebar
             // still shows which conditions are narrowing the set.
-            let mut header = egui::text::LayoutJob::default();
-            egui::RichText::new(title(field))
-                .color(theme::text())
-                .append_to(
-                    &mut header,
-                    ui.style(),
-                    egui::FontSelection::Default,
-                    egui::Align::Center,
-                );
-            if let Some(text) = summaries.get(&field) {
-                egui::RichText::new(format!("   {text}"))
-                    .size(theme::FS_SMALL)
-                    .color(theme::accent())
-                    .append_to(
-                        &mut header,
-                        ui.style(),
-                        egui::FontSelection::Default,
-                        egui::Align::Center,
-                    );
+            let summary = summaries.get(&field).map(String::as_str);
+            let open = section_header(ui, title(field), self.expanded.contains(&field), summary);
+            if open != self.expanded.contains(&field) {
+                if open {
+                    self.expanded.insert(field);
+                } else {
+                    self.expanded.remove(&field);
+                }
             }
-            egui::CollapsingHeader::new(egui::WidgetText::from(header))
-                .default_open(matches!(field, Field::Rating | Field::Flag | Field::Label))
-                .show(ui, |ui| {
-                    if changed {
-                        self.invalidate();
+            if !open {
+                continue;
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body(ui)), |ui| {
+                if changed {
+                    self.invalidate();
+                }
+                // Do not traverse the catalogue for collapsed groups or
+                // unchanged repaint frames (pan, hover, loading animation).
+                let counts = self
+                    .counts
+                    .entry(field)
+                    .or_insert_with(|| filters.facets(rows, field))
+                    .clone();
+                if field == Field::Rating {
+                    let before = filters.comparison;
+                    egui::ComboBox::from_id_salt("rating-comparison")
+                        .selected_text(match before {
+                            Comparison::Equal => "等于（多选）",
+                            Comparison::AtLeast => "大于等于",
+                            Comparison::AtMost => "小于等于",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (value, text) in [
+                                (Comparison::Equal, "等于（多选）"),
+                                (Comparison::AtLeast, "大于等于"),
+                                (Comparison::AtMost, "小于等于"),
+                            ] {
+                                ui.selectable_value(&mut filters.comparison, value, text);
+                            }
+                        });
+                    changed |= before != filters.comparison;
+                    if before != filters.comparison
+                        && filters.comparison != Comparison::Equal
+                        && let Some(selected) = filters.selected.get_mut(&Field::Rating)
+                        && selected.len() > 1
+                    {
+                        let threshold = selected.last().cloned().unwrap();
+                        selected.clear();
+                        selected.insert(threshold);
                     }
-                    // Do not traverse the catalogue for collapsed groups or
-                    // unchanged repaint frames (pan, hover, loading animation).
-                    let counts = self
-                        .counts
-                        .entry(field)
-                        .or_insert_with(|| filters.facets(rows, field))
-                        .clone();
-                    if field == Field::Rating {
-                        let before = filters.comparison;
-                        egui::ComboBox::from_id_salt("rating-comparison")
-                            .selected_text(match before {
-                                Comparison::Equal => "等于（多选）",
-                                Comparison::AtLeast => "大于等于",
-                                Comparison::AtMost => "小于等于",
-                            })
-                            .show_ui(ui, |ui| {
-                                for (value, text) in [
-                                    (Comparison::Equal, "等于（多选）"),
-                                    (Comparison::AtLeast, "大于等于"),
-                                    (Comparison::AtMost, "小于等于"),
-                                ] {
-                                    ui.selectable_value(&mut filters.comparison, value, text);
-                                }
-                            });
-                        changed |= before != filters.comparison;
-                        if before != filters.comparison
-                            && filters.comparison != Comparison::Equal
-                            && let Some(selected) = filters.selected.get_mut(&Field::Rating)
-                            && selected.len() > 1
-                        {
-                            let threshold = selected.last().cloned().unwrap();
-                            selected.clear();
-                            selected.insert(threshold);
+                }
+                if field.numeric() {
+                    let (names, unit) = match field {
+                        Field::Iso => (["iso-min", "iso-max"], "ISO"),
+                        Field::Aperture => (["aperture-min", "aperture-max"], "f 值"),
+                        Field::Shutter => (["shutter-min", "shutter-max"], "秒，支持 1/250"),
+                        _ => (["focal-min", "focal-max"], "mm"),
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("范围（{unit}）"))
+                            .size(theme::FS_CAPTION)
+                            .color(theme::text_muted()),
+                    );
+                    let range = self.ranges.entry(field).or_default();
+                    let mut edited = false;
+                    ui.horizontal(|ui| {
+                        edited |=
+                            theme::input_sized(ui, &mut range.0, "最小", id(names[0]), 84.).changed();
+                        edited |=
+                            theme::input_sized(ui, &mut range.1, "最大", id(names[1]), 84.).changed();
+                    });
+                    if edited {
+                        match self.compile_ranges() {
+                            Ok((from, to, ranges)) => {
+                                filters.date_from = from;
+                                filters.date_to = to;
+                                filters.ranges = ranges;
+                                self.error = None;
+                                changed = true;
+                            }
+                            Err(error) => self.error = Some(error),
                         }
                     }
-                    if field.numeric() {
-                        let (names, unit) = match field {
-                            Field::Iso => (["iso-min", "iso-max"], "ISO"),
-                            Field::Aperture => (["aperture-min", "aperture-max"], "f 值"),
-                            Field::Shutter => (["shutter-min", "shutter-max"], "秒，支持 1/250"),
-                            _ => (["focal-min", "focal-max"], "mm"),
-                        };
-                        ui.label(format!("范围（{unit}）"));
-                        let range = self.ranges.entry(field).or_default();
-                        let mut edited = false;
-                        ui.horizontal(|ui| {
-                            edited |= ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut range.0)
-                                        .id(id(names[0]))
-                                        .hint_text(theme::placeholder("最小"))
-                                        .desired_width(86.),
-                                )
-                                .changed();
-                            edited |= ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut range.1)
-                                        .id(id(names[1]))
-                                        .hint_text(theme::placeholder("最大"))
-                                        .desired_width(86.),
-                                )
-                                .changed();
-                        });
-                        if edited {
-                            match self.compile_ranges() {
-                                Ok((from, to, ranges)) => {
-                                    filters.date_from = from;
-                                    filters.date_to = to;
-                                    filters.ranges = ranges;
-                                    self.error = None;
-                                    changed = true;
-                                }
-                                Err(error) => self.error = Some(error),
-                            }
+                }
+                // Rating, flag and colour label are set constantly, so
+                // they get a chip row. The rest keep the checkbox list.
+                if matches!(field, Field::Rating | Field::Flag | Field::Label) {
+                    changed |= self.quick_chips(ui, field, filters, &counts);
+                    return;
+                }
+                let mut entries: Vec<_> = counts.into_iter().collect();
+                if field.numeric() {
+                    entries.sort_by(|a, b| {
+                        a.0.as_ref()
+                            .and_then(|s| s.parse::<f64>().ok())
+                            .partial_cmp(&b.0.as_ref().and_then(|s| s.parse::<f64>().ok()))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("facet", field as u8))
+                    .max_height(180.)
+                    .show(ui, |ui| {
+                        if entries.is_empty() {
+                            ui.weak("尚无可用信息");
                         }
-                    }
-                    // Rating, flag and colour label are set constantly, so
-                    // they get a chip row. The rest keep the checkbox list.
-                    if matches!(field, Field::Rating | Field::Flag | Field::Label) {
-                        changed |= self.quick_chips(ui, field, filters, &counts);
-                        return;
-                    }
-                    let mut entries: Vec<_> = counts.into_iter().collect();
-                    if field.numeric() {
-                        entries.sort_by(|a, b| {
-                            a.0.as_ref()
-                                .and_then(|s| s.parse::<f64>().ok())
-                                .partial_cmp(&b.0.as_ref().and_then(|s| s.parse::<f64>().ok()))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        });
-                    }
-                    egui::ScrollArea::vertical()
-                        .id_salt(("facet", field as u8))
-                        .max_height(if field == Field::Rating { 220. } else { 180. })
-                        .show(ui, |ui| {
-                            if entries.is_empty() {
-                                ui.weak("尚无可用信息");
-                            }
-                            for (key, count) in entries {
-                                let selected = filters.selected.entry(field).or_default();
-                                let mut checked = selected.contains(&key);
-                                let response = ui
-                                    .horizontal(|ui| {
-                                        let response = ui.checkbox(
-                                            &mut checked,
-                                            value_label(field, key.as_deref()),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.weak(count.to_string());
-                                            },
-                                        );
-                                        response
-                                    })
-                                    .inner;
-                                if response.changed() {
-                                    if checked {
-                                        if field == Field::Rating
-                                            && filters.comparison != Comparison::Equal
-                                        {
-                                            selected.clear();
-                                        }
-                                        selected.insert(key);
-                                    } else {
-                                        selected.remove(&key);
+                        for (key, count) in entries {
+                            let selected = filters.selected.entry(field).or_default();
+                            let mut checked = selected.contains(&key);
+                            let response = ui
+                                .horizontal(|ui| {
+                                    let response = ui.checkbox(
+                                        &mut checked,
+                                        value_label(field, key.as_deref()),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.weak(count.to_string());
+                                        },
+                                    );
+                                    response
+                                })
+                                .inner;
+                            if response.changed() {
+                                if checked {
+                                    if field == Field::Rating
+                                        && filters.comparison != Comparison::Equal
+                                    {
+                                        selected.clear();
                                     }
-                                    changed = true;
+                                    selected.insert(key);
+                                } else {
+                                    selected.remove(&key);
                                 }
+                                changed = true;
                             }
-                        });
-                });
+                        }
+                    });
+            });
         }
         if changed {
             self.invalidate();
         }
         changed
     }
+
     fn compile_ranges(&self) -> Result<CompiledRanges, String> {
         let date = |value: &str, end| {
             if value.trim().is_empty() {
@@ -472,6 +480,98 @@ fn title(field: Field) -> &'static str {
         Field::Aperture => "光圈",
         Field::Shutter => "快门",
         Field::Focal => "焦距",
+    }
+}
+
+/// The area a section's values live in.
+///
+/// The values sit under the section's name, so they are indented past the
+/// chevron instead of lining up with it.
+fn body(ui: &egui::Ui) -> egui::Rect {
+    let rect = ui.available_rect_before_wrap();
+    egui::Rect::from_min_max(
+        rect.left_top() + Vec2::new(20., 3.),
+        rect.right_bottom(),
+    )
+}
+
+/// A section header: a chevron, a wide-tracked label and the condition the
+/// section holds.
+///
+/// egui's own header is a line of text with an arrow at the front, and a
+/// column of those read as a form. Here the label is set apart by its
+/// spacing, the rule under it ties the values to their name, and the section
+/// says what it currently filters on.
+///
+/// Returns the new state of the section.
+fn section_header(
+    ui: &mut egui::Ui,
+    label: &str,
+    open: bool,
+    summary: Option<&str>,
+) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), egui::Sense::click());
+    {
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, 0., theme::surface_2());
+        }
+        // The chevron: a filled triangle that points into the open section.
+        let tip = Pos2::new(rect.left() + 9., rect.center().y);
+        let color = if open {
+            theme::accent()
+        } else {
+            theme::text_muted()
+        };
+        painter.add(egui::Shape::convex_polygon(
+            if open {
+                vec![
+                    tip + Vec2::new(-3.5, -2.2),
+                    tip + Vec2::new(3.5, -2.2),
+                    tip + Vec2::new(0., 3.2),
+                ]
+            } else {
+                vec![
+                    tip + Vec2::new(-2.2, -3.5),
+                    tip + Vec2::new(-2.2, 3.5),
+                    tip + Vec2::new(3.2, 0.),
+                ]
+            },
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.add_space(20.);
+            ui.label(theme::section(label));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(text) = summary {
+                    ui.label(
+                        egui::RichText::new(text)
+                            .size(theme::FS_CAPTION)
+                            .color(theme::accent()),
+                    );
+                }
+            });
+        });
+    });
+    if open {
+        // The rule under an open section ties its values to its name.
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                rect.left_bottom() - Vec2::new(0., 1.),
+                Vec2::new(rect.width(), 1.),
+            ),
+            0.,
+            theme::line(),
+        );
+    }
+    if response.clicked() {
+        !open
+    } else {
+        open
     }
 }
 /// The short label a facet chip carries.

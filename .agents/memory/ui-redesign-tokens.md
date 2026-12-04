@@ -440,3 +440,48 @@ egui 0.33 的 `CollapsingHeader` 没有自定义标题接口（只有 `Collapsin
 `scripts/verify_feature_images.py` 通过（53589 采样点，平均误差 0.916）。
 
 **更新人**：ZCode 人工改版，2026-11-11。
+
+## 2026-11-22 修订：全面美化重构（分支 ui/redesign-2.11，基于上游 2.11.0）
+
+**事实**：
+- 上游 2.11.0 带来自 `appearance` 的浅色/深色外观开关，`theme.rs` 因此改成 `Tokens` 结构体
+  （`Tokens::for_theme(theme)`），所有取色函数（`theme::band()`、`theme::raised()`…）都读当前外观的令牌。
+  改色时**两套都要改**，否则浅色下会塌成白底白控件。
+- **浅色外观原来整窗是白的**：画布、面板、控件都是白，照片贴在白墙上没有对比。
+  现在画布是**灰台面**（`canvas_top #E2E6EC` → `canvas_bottom #CBD0D8`），面板是白，
+  面板浮在灰台面上，照片有影子的浮起感。深浅两套都遵循
+  「base < canvas < band < raised < surface_2 < surface_3」这条明度阶梯。
+- **侧栏重做成有层级的面板**（`filter_ui.rs`）：标题块（`照片筛选` + `N 张照片`）→
+  主题自绘的搜索框 → 一组**自绘分节头**（chevron + 12px 宽字距标签 + 打开时的细线 +
+  右侧当前条件）。egui 自带的 `CollapsingHeader` 换成自绘的 `section_header()`，
+  展开状态存 `Editor.expanded: BTreeSet<Field>`（默认展开星级/旗标/颜色标签）。
+- **搜索框不能直接用 egui 的 `TextEdit`**：它用 `visuals.extreme_bg_color` 画底，
+  在面板里就是一个洞。`theme::input()` / `theme::input_sized()` 自己画框 + `.frame(false)` 的输入。
+- **胶片条改成"片盘"**：左侧 `胶片` + `n / N`，缩略图整组居中，箭头是带底的小按钮。
+  缩略图上的旗标/星星/颜色标签现在**画在照片本身**上（带半透明黑底衬），不再挂在格子外。
+- **网格改成印样（contact sheet）**：去掉每格的大灰底板，照片直接站在画布上，
+  文件名在照片下面；四周留 18px 边距（原来顶到画布边、格子被切）。
+  圆角盖角的颜色按 `canvas_color_at(canvas, y)` 取渐变里的真实颜色，否则和背景对不上。
+- **画布加了暗角**（`paint_vignette`）：16x16 网格的 mesh，顶点颜色按到中心的椭圆距离衰减。
+  照片周围因此有一圈光晕，眼睛先看到照片。
+- 对比视图也换主题：两侧画布走同一套灰台面渐变 + 中间一条细线；`适配/100%` 用 `theme::toggle`，
+  A/B 用 `secondary_selected`。原来它们是原生 `egui::Button::selected()`，是全窗口唯一没主题化的控件。
+- 顶栏文件名两色：主名 `TEXT`、扩展名 `TEXT_MUTED`；空集时序号显示 `0 / 总数` 而不是 `0 / 0`。
+- 工具栏颜色标签：未选中=半亮实色块，选中=满色 + 白色对勾（原来是空心描边，浅色下几乎看不见）。
+- 空状态改成一张居中的卡片（说明 + `清除筛选条件` 主按钮），并加了回归测试
+  `an_empty_filter_offers_the_way_out_instead_of_an_empty_window`。
+
+**坑**：
+- `egui::Margin` 没有 `new()`，只有 `same()` / `symmetric()`，要用结构体字面量。
+- `Painter::hline/vline` 的签名是 `(range, y, stroke)` / `(x, range, stroke)`，
+  stroke 用 `Stroke::new(1., color)`；`Rect::x_range()/y_range()` 直接可用（`Range<f32>` 不能转 `Rangef`）。
+- `egui::Shape` 没有 `Galley` 变体，文字都在 `Shape::Text(TextShape)` 里，文本取 `text.galley.job.text`。
+- `floor_char_boundary` 还是 unstable，截断字符串用已有的 `fit_to_width()`。
+- 闭包里 `let painter = ui.painter();` 会一直借着 `ui`，再调 `ui.scope_builder` 就 E0502；
+  把画图的部分用 `{ }` 单独收尾，作用域之外再借。
+
+**验证**：`cargo test --release` 16 个二进制全绿（新增空状态测试）；
+`cargo clippy --release --all-targets` 无警告；`scripts/verify_feature_images.py` 通过
+（69789 采样点，平均误差 0.622）；1280x850 与 640x480 两种窗口、浅色深色两套外观都截图核对过。
+
+**更新人**：ZCode 人工改版，2026-11-22。
